@@ -28,7 +28,7 @@ function abortableFetch({ signal }) {
 }
 
 // Contract stub: captures host React calls/props and observes lifecycle; not a browser renderer.
-function harness(t) {
+function harness(t, protocol = 'http:') {
   const queued = [], requests = [], unexpected = [], effects = [], confirms = [], answers = [], registrations = [];
   const listeners = new Map(), timers = new Map(), requires = [], hookSlots = [];
   let timerId = 0, declaration, inject, localeRegistration, slotCleanup, tree, cursor, pending, mounted = false;
@@ -60,7 +60,7 @@ function harness(t) {
     removeEventListener(name, listener) { assert.equal(listeners.get(name), listener); listeners.delete(name); }
   };
   vm.runInNewContext(source, {
-    window, TextEncoder, AbortController,
+    window, TextEncoder, AbortController, location: { protocol },
     setTimeout(callback, delay) { timers.set(++timerId, { callback, delay }); return timerId; },
     clearTimeout(id) { timers.delete(id); },
     async fetch(url, options) {
@@ -419,13 +419,23 @@ test('64 KiB is checked as UTF-8; rejected reload keeps the draft', async (t) =>
   assert.equal(h.tag('textarea').props.value, max + 'b');
 });
 
+test('Desktop distinguishes missing endpoint from draft failure and retries via the app origin', async t => {
+  const h = harness(t, 'dsh-app:');
+  h.queued.push(malformed(404)); await h.mount();
+  assert.match(h.alerts(), /endpoint is unavailable/);
+  assert.doesNotMatch(h.alerts(), /draft/);
+  assert.equal(h.requests[0].url, 'api/plugins/global-instructions/schemes');
+  assert.equal(h.requests[0].mode, undefined);
+  assert.equal(h.requests[0].credentials, 'same-origin');
+});
+
 test('auth, invalid contract, and non-JSON errors do not expose server text or show an invalid editor', async (t) => {
   for (const reply of [err('UNSAFE_PATH', 200), err('AUTH', 403), err('INVALID_STATE'), malformed(401), malformed(500), ok({ content: 'SECRET old envelope' })]) {
     const h = harness(t);
     h.queued.push(reply); await h.mount();
     assert.equal(h.all((node) => node.type === 'textarea').length, 0);
     assert.doesNotMatch(h.alerts(), /SECRET/);
-    assert.match(h.alerts(), /unsafe|Access was denied|could not be read safely|operation failed/);
+    assert.match(h.alerts(), /unsafe|Access was denied|could not be read safely|Unexpected response/);
     assert.equal(h.button('Retry').props.disabled, false);
     h.dispose();
   }

@@ -14,7 +14,7 @@ Use different defaults for coding, writing, or everyday chats without rewriting 
 
 ### Install
 
-Download the `.tgz` from [GitHub Releases](https://github.com/wuzeno/dsh-global-instructions/releases) and install it as a local package in the DSH plugin manager. Alternatively, download and extract the source ZIP, then install the extracted directory containing `package.json`. Developed and tested against **DSH 0.2.2-rc.5**. No extra npm dependencies or build step; not published to npm.
+Download the `.tgz` from [GitHub Releases](https://github.com/wuzeno/dsh-global-instructions/releases) and install it as a local package in the DSH plugin manager. Alternatively, download and extract the source ZIP, then install the extracted directory containing `package.json`. Developed against **DSH 0.2.2-rc.5** and verified on **0.3.0-rc.1** (Desktop). No extra npm dependencies or build step; not published to npm.
 
 ### Use
 
@@ -63,5 +63,5 @@ npm test
 
 ## 兼容与许可
 
-以 DSH 0.2.2-rc.5 为开发和验证基准；其他版本尚未逐个验证。使用 MIT 许可。
+以 DSH 0.2.2-rc.5 为开发基准，并在 0.3.0-rc.1 桌面端验证；其他版本尚未逐个验证。使用 MIT 许可。
 

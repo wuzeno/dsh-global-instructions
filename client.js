@@ -27,6 +27,7 @@ window.__ModuleLoader__.load({
         invalid: '文件不是有效的 UTF-8 文本，未修改原文件。', failed: '操作失败，未保存的草稿仍在编辑框中。',
         badName: '请输入 1 到 60 个字符，名称不能和已有方案重复。', schemeLimit: '方案数量已达上限。请在「查看和编辑」中选一个未应用的方案，再删除。',
         invalidState: '无法安全读取已保存的方案。请先检查全局指令文件和方案数据。',
+        readFailed: '无法读取全局指令，请检查文件访问权限。', missingRoute: '全局指令接口未加载。请完全退出 DSH（包括托盘）再启动。', offline: '无法连接全局指令服务，请检查 DSH 是否仍在运行。', invalidReply: '全局指令服务响应异常，请确认前后端版本一致。',
         auth: '没有访问权限或登录已失效，请重新打开已登录的 DSH 页面。', originRequired: '写入请求未通过来源检查。请刷新 DSH 页面后重试。', timeout: '请求超时，请重试。',
         unconfirmed: '操作结果未确认。若要保留草稿，请手动复制编辑框里的文字，再点击「重新读取」核实。'
       },
@@ -53,6 +54,7 @@ window.__ModuleLoader__.load({
         invalid: 'The file is not valid UTF-8. The original was not changed.', failed: 'The operation failed. Any unsaved draft remains in the editor.',
         badName: 'Use a unique name of 1 to 60 characters.', schemeLimit: 'Scheme limit reached. Pick an unused scheme in View and edit, then delete it.',
         invalidState: 'Saved schemes could not be read safely. Check the global instructions file and scheme data before retrying.',
+        readFailed: 'Cannot read global instructions. Check file access.', missingRoute: 'The instructions endpoint is unavailable. Fully quit DSH and restart it.', offline: 'Cannot reach the global instructions service. Check that DSH is running.', invalidReply: 'Unexpected response. Check that client and host versions match.',
         auth: 'Access was denied or authentication expired. Reopen your authenticated DSH page.', originRequired: 'The write request failed the origin check. Refresh DSH and try again.', timeout: 'The request timed out. Please retry.',
         unconfirmed: 'The outcome is unconfirmed. To keep your draft, manually copy the editor text before clicking Reload to verify.'
       }
@@ -125,19 +127,21 @@ window.__ModuleLoader__.load({
           activeRequest = { cancel() { clearTimeout(timer); controller.abort(); } };
           const transportCode = () => method === 'POST' ? 'SAVE_UNCONFIRMED' : controller.signal.aborted ? 'TIMEOUT' : 'IO_ERROR';
           try {
-            const response = await fetch(route, { method, credentials: 'same-origin', mode: 'same-origin', redirect: 'error', cache: 'no-store', signal: controller.signal,
+            const desktop = globalThis.location?.protocol === 'dsh-app:';
+            const response = await globalThis.fetch(desktop ? route.slice(1) : route, { method, credentials: 'same-origin', ...(desktop ? {} : { mode: 'same-origin' }), redirect: 'error', cache: 'no-store', signal: controller.signal,
               headers: body ? { 'Content-Type': 'application/json', 'X-DSH-Instructions-Write': '1' } : {}, body: body ? JSON.stringify(body) : undefined });
             if (response.status === 401 || response.status === 403) {
               const denial = await response.json().catch(() => null);
               throw { code: response.status === 403 && denial?.error?.code === 'ORIGIN_REQUIRED' ? 'ORIGIN_REQUIRED' : 'AUTH' };
             }
-            const data = await response.json();
+            if (method === 'GET' && (response.status === 404 || response.status === 405)) throw { code: 'MISSING_ROUTE' };
+            const data = await response.json().catch(() => null);
             if (data?.ok === false && typeof data.error?.code === 'string') throw { code: data.error.code };
-            if (!response.ok || data?.ok !== true || !isSnapshot(data.value)) throw { code: transportCode() };
+            if (!response.ok || data?.ok !== true || !isSnapshot(data.value)) throw { code: method === 'GET' ? 'INVALID_REPLY' : transportCode() };
             return data.value;
           } catch (error) {
             if (typeof error?.code === 'string') throw error;
-            throw { code: transportCode() };
+            throw { code: method === 'GET' && !controller.signal.aborted ? 'OFFLINE' : transportCode() };
           } finally { clearTimeout(timer); activeRequest = null; }
         }
         const errorNotice = (error) => ({ error: true, key: Object.hasOwn(errorKeys, error?.code) ? errorKeys[error.code] : 'failed' });
@@ -151,7 +155,10 @@ window.__ModuleLoader__.load({
           try {
             const value = await request('GET');
             update({ snapshot: value, ...editorFor(value, state.editingId), reloadRequired: null, nameForm: null });
-          } catch (error) { update({ notice: errorNotice(error) }); }
+          } catch (error) {
+            const key = new Map([['MISSING_ROUTE','missingRoute'], ['INVALID_REPLY','invalidReply'], ['OFFLINE','offline'], ['IO_ERROR','readFailed']]).get(error?.code);
+            update({ notice: key ? { error: true, key } : errorNotice(error) });
+          }
           finally { update({ busy: null }); }
         }
         function reload() {

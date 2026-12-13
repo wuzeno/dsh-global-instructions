@@ -58,26 +58,16 @@ function sameOrigin(req) {
   } catch { return false; }
 }
 
-async function readBody(req) {
-  const length = req.headers['content-length'];
+async function parseBody(length, iterator) {
   if (length !== undefined && (!/^\d+$/u.test(length) || Number(length) > MAX_REQUEST_BYTES)) {
     throw failure('TOO_LARGE');
   }
   const chunks = [];
   let size = 0;
-  // Iterating IncomingMessage directly destroys its socket on early throw; retain
-  // the iterator so an over-limit request can receive a structured 413 instead.
-  const iterator = req.iterator({ destroyOnReturn: false });
-  try {
-    for await (const chunk of iterator) {
-      size += chunk.length;
-      if (size > MAX_REQUEST_BYTES) throw failure('TOO_LARGE');
-      chunks.push(chunk);
-    }
-  } finally {
-    // Responses below set Connection: close on body failures; resume does not
-    // allocate another buffer and prevents leaving this request paused.
-    req.resume();
+  for await (const chunk of iterator) {
+    size += chunk.length;
+    if (size > MAX_REQUEST_BYTES) throw failure('TOO_LARGE');
+    chunks.push(chunk);
   }
   let text;
   try { text = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, size)); }
@@ -121,7 +111,7 @@ export function createGlobalInstructionsHandler({ connection, store }) {
           req.headers['content-encoding'] !== undefined) {
         reject(res, 415, 'UNSUPPORTED_MEDIA_TYPE', 'Use uncompressed application/json with UTF-8.', { Connection: 'close' }); return;
       }
-      const body = await readBody(req);
+      const body = await parseBody(req.headers['content-length'], req.iterator({ destroyOnReturn: false })).finally(() => req.resume());
       json(res, 200, { ok: true, value: await store.mutate(body) });
     } catch (error) {
       const code = Object.hasOwn(statuses, error?.code) ? error.code : 'IO_ERROR';
@@ -131,9 +121,38 @@ export function createGlobalInstructionsHandler({ connection, store }) {
   };
 }
 
+// The shared /api dispatcher checks request trust, credentials and owner role
+// before dispatch. Use a custom header for writes, including Desktop (no Origin).
+export function registerSchemes(connection, store) {
+  const reply = (status, body) => Response.json(body, { status, headers: {
+    'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+  } });
+  const deny = (status, code) => reply(status, { ok: false, error: { code } });
+  return connection.fetch.register({ path: ROUTE, methods: ['GET', 'POST'], requestBody: 'streaming',
+    async fetch(request) {
+      try {
+        if (request.method === 'GET') return reply(200, { ok: true, value: await store.read() });
+        if (request.method !== 'POST') return deny(405, 'METHOD_NOT_ALLOWED');
+        const h = request.headers;
+        if (h.get('x-dsh-instructions-write') !== '1' || (h.has('sec-fetch-site') && h.get('sec-fetch-site') !== 'same-origin')) return deny(403, 'ORIGIN_REQUIRED');
+        if (!/^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?\s*$/iu.test(h.get('content-type') || '') || h.has('content-encoding')) return deny(415, 'UNSUPPORTED_MEDIA_TYPE');
+        const body = await parseBody(h.get('content-length') ?? undefined, request.body ?? []);
+        return reply(200, { ok: true, value: await store.mutate(body) });
+      } catch (error) {
+        const code = Object.hasOwn(statuses, error?.code) ? error.code : 'IO_ERROR';
+        return deny(statuses[code], code);
+      }
+    },
+  });
+}
+
 export function apply(ctx) {
   const home = process.env.DSH_HOME || join(homedir(), '.dsh');
   const store = new InstructionSchemesStore({ home });
+  if (ctx.connection.fetch?.register) {
+    ctx.effect(() => registerSchemes(ctx.connection, store));
+    return;
+  }
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact', path: ROUTE,
     handler: createGlobalInstructionsHandler({ connection: ctx.connection, store }),

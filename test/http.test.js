@@ -4,7 +4,7 @@ import { createServer, request } from 'node:http';
 import { mkdtemp, rm, readFile, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createGlobalInstructionsHandler, ROUTE, MAX_REQUEST_BYTES } from '../index.js';
+import { createGlobalInstructionsHandler, registerSchemes, ROUTE, MAX_REQUEST_BYTES } from '../index.js';
 import { InstructionSchemesStore } from '../scheme-store.js';
 
 const envelope = ({ revision, fileVersion }, action) => JSON.stringify({ revision, fileVersion, action });
@@ -47,6 +47,28 @@ async function fixture(t, custom = {}) {
   const post = (body, headers = {}) => call({ method: 'POST', headers: { origin, 'content-type': 'application/json', ...headers }, body });
   return { call, post, origin, home, store, admissions };
 }
+
+test('shared owner channel reads and saves; rejects unmarked, cross-site, stale and oversized writes', async t => {
+  const f = await fixture(t);
+  let route;
+  registerSchemes({ fetch: { register(r) { route = r; } } }, f.store);
+  assert.equal(route.path, ROUTE);
+  assert.deepEqual(route.methods, ['GET', 'POST']);
+  assert.equal(route.requestBody, 'streaming');
+  const get = async () => (await (await route.fetch(new Request(f.origin + ROUTE))).json()).value;
+  const post = (body, headers = {}) => route.fetch(new Request(f.origin + ROUTE, {method:'POST', body, headers: {
+    'content-type':'application/json', 'x-dsh-instructions-write':'1', ...headers,
+  }}));
+  const state = await get();
+  const body = envelope(state, { type:'save', id:state.selectedId, content:'临时测试' });
+  assert.equal((await post(body, {'x-dsh-instructions-write':'0'})).status, 403);
+  assert.equal((await post(body, {'sec-fetch-site':'cross-site'})).status, 403);
+  assert.equal((await post(body, {'content-type':'text/plain'})).status, 415);
+  assert.equal((await post('x'.repeat(MAX_REQUEST_BYTES+1))).status, 413);
+  assert.equal((await post(body)).status, 200);
+  assert.equal((await post(body)).status, 409);
+  assert.equal((await get()).schemes[0].content, '临时测试');
+});
 
 test('owner GET and POST round trip only the isolated home; GET is non-creating', async t => {
   const f = await fixture(t);

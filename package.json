@@ -1,6 +1,6 @@
 {
   "name": "dsh-global-instructions",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Save, switch, and pause global instruction schemes in DeepSeek Harness.",
   "type": "module",
   "license": "MIT",
